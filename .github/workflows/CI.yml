@@ -41,8 +41,13 @@ jobs:
           components: clippy, rustfmt
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Compile ESM bridge
+        run: bun run build:js
       - name: Check ESM and platform manifests
-        run: node scripts/check-platforms.js
+        run: |
+          bun run check:bridge
+          bun scripts/check-platforms.ts
+          git diff --exit-code -- index.js
       - name: Oxlint
         run: bun run lint
       - name: Cargo fmt
@@ -113,6 +118,8 @@ jobs:
           tool: cargo-zigbuild
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Compile ESM bridge
+        run: bun run build:js
       - name: Build
         run: ${{ matrix.settings.build }}
         shell: bash
@@ -159,6 +166,8 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Compile ESM bridge
+        run: bun run build:js
       - name: Download artifacts
         uses: actions/download-artifact@v8.0.1
         with:
@@ -212,6 +221,8 @@ jobs:
           " >> $GITHUB_OUTPUT
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Compile ESM bridge
+        run: bun run build:js
       - name: Download artifacts
         uses: actions/download-artifact@v8.0.1
         with:
@@ -243,6 +254,8 @@ jobs:
           node-version: 24
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Compile ESM bridge
+        run: bun run build:js
       - name: Install Rust and matching LLVM tools
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -286,6 +299,8 @@ jobs:
         run: npm install --global npm@11.15.0
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Compile ESM bridge
+        run: bun run build:js
       - name: Download all artifacts
         uses: actions/download-artifact@v8.0.1
         with:
@@ -299,7 +314,9 @@ jobs:
         run: ls -la *.node 2>/dev/null || true
         shell: bash
       - name: Check all six split binaries
-        run: node scripts/check-platforms.js --artifacts
+        run: |
+          bun scripts/check-platforms.ts --artifacts
+          bun scripts/test-packed.ts
       - name: Publish stable release
         run: |
           release_subject="$(git log -1 --format=%s)"

@@ -2,15 +2,16 @@
 import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 
-const read = (path) => JSON.parse(readFileSync(path, "utf8"));
+const read = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const pkg = read("package.json");
 assert.equal(pkg.type, "module");
 assert.equal(pkg.main, "index.js");
 assert.deepEqual(pkg.files.toSorted(), ["index.d.ts", "index.js"]);
 assert.equal(Object.keys(pkg.optionalDependencies).length, pkg.napi.targets.length);
-for (const target of pkg.napi.targets) {
+for (const target of pkg.napi.targets as string[]) {
   const [arch, , os, abi] = target.split("-");
-  const cpu = { x86_64: "x64", aarch64: "arm64" }[arch];
+  const cpu = new Map([["x86_64", "x64"], ["aarch64", "arm64"]]).get(arch);
+  assert.ok(cpu);
   const platform = os === "windows" ? "win32" : os;
   const label = [platform, cpu, abi].filter(Boolean).join("-");
   const dir = "npm/" + label;

@@ -2,6 +2,8 @@
 
 ## 0.3.4
 
+- Build the TypeScript 7 bridge with Bun. Verify ESM imports in Node and Bun using isolated packed dependencies.
+
 - Move the native addon to Rust 2024. Keep the ESM API and exact histogram implementation unchanged.
 
 ## 0.3.3

@@ -111,10 +111,12 @@ earlier `exec`, which can overstate the addon's actual peak in shell chains.
   [napi-build 2.7.0](https://crates.io/crates/napi-build/2.7.0),
   [Rayon 1.12.0](https://crates.io/crates/rayon/1.12.0) (unchanged).
 - [@napi-rs/cli 3.12.0](https://www.npmjs.com/package/@napi-rs/cli/v/3.12.0)
-  regenerates the ESM index.js; createRequire bridges the native addon.
+  builds the addon and index.d.ts with `--no-js`; Bun emits the ESM index.js
+  from src/bridge.ts, using createRequire for the native binary.
   [Oxlint 1.97.0](https://www.npmjs.com/package/oxlint/v/1.97.0) and
   [Node types 26.6.12](https://www.npmjs.com/package/@types/node/v/26.6.12)
-  stay in their current major series. TypeScript remains on the 6.0 line.
-- Run `node scripts/check-platforms.js` on the checkout and add
+  stay in their current major series. The bridge uses [TypeScript 7.0.2](https://www.npmjs.com/package/typescript/v/7.0.2)
+  and [@types/bun 1.4.5](https://www.npmjs.com/package/@types/bun/v/1.4.5).
+- Run `bun scripts/check-platforms.ts` on the checkout and add
   `--artifacts` after CI splits all six native binaries. The root loader
   and type declarations ship separately from the optional platform packages.
