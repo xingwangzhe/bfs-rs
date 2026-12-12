@@ -292,11 +292,11 @@ jobs:
       - name: Setup node
         uses: actions/setup-node@v7.0.0
         with:
-          node-version: 24
+          node-version: 26
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - name: Update npm for trusted publishing
-        run: npm install --global npm@11.15.0
+        run: npm install --global npm@12.2.3
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Compile ESM bridge
@@ -317,15 +317,14 @@ jobs:
         run: |
           bun scripts/check-platforms.ts --artifacts
           bun scripts/test-packed.ts
-      - name: Publish stable release
+      - name: Publish platform tarballs and main package via OIDC
+        shell: bash
         run: |
           release_subject="$(git log -1 --format=%s)"
-          if [[ "$release_subject" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            npm publish --provenance --access public
-          elif [[ "$release_subject" =~ ^[0-9]+\.[0-9]+\.[0-9]+[-+][0-9A-Za-z.+-]+$ ]]; then
-            npm publish --provenance --tag next --access public
+          if [[ "$release_subject" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            bunx --no-install napi pre-publish --npm-dir npm --tag-style npm --no-gh-release --skip-optional-publish
+            unset NODE_AUTH_TOKEN NPM_TOKEN
+            node --experimental-strip-types scripts/publish-trusted.ts "$release_subject"
           else
             echo "Not a release, skipping publish"
           fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
