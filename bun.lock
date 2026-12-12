@@ -21,27 +21,27 @@
     },
     "npm/darwin-arm64": {
       "name": "@xingwangzhe/bfs-rs-darwin-arm64",
-      "version": "0.3.3",
+      "version": "0.3.4",
     },
     "npm/darwin-x64": {
       "name": "@xingwangzhe/bfs-rs-darwin-x64",
-      "version": "0.3.3",
+      "version": "0.3.4",
     },
     "npm/linux-arm64-gnu": {
       "name": "@xingwangzhe/bfs-rs-linux-arm64-gnu",
-      "version": "0.3.3",
+      "version": "0.3.4",
     },
     "npm/linux-x64-gnu": {
       "name": "@xingwangzhe/bfs-rs-linux-x64-gnu",
-      "version": "0.3.3",
+      "version": "0.3.4",
     },
     "npm/linux-x64-musl": {
       "name": "@xingwangzhe/bfs-rs-linux-x64-musl",
-      "version": "0.3.3",
+      "version": "0.3.4",
     },
     "npm/win32-x64-msvc": {
       "name": "@xingwangzhe/bfs-rs-win32-x64-msvc",
-      "version": "0.3.3",
+      "version": "0.3.4",
     },
   },
   "overrides": {

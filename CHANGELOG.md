@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.4
+
+- Move the native addon to Rust 2024. Keep the ESM API and exact histogram implementation unchanged.
+
 ## 0.3.3
 
 - Compute exact merged histograms on leaf-heavy undirected graphs by folding pendant vertices and restoring all ordered pair counts.
