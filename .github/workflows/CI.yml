@@ -448,6 +448,8 @@ jobs:
       - name: Publish platform tarballs and main package via OIDC
         shell: bash
         run: |
+          # The semver commit must change a tracked CI input; a path-filtered
+          # empty commit does not queue this workflow.
           release_subject="$(git log -1 --format=%s)"
           if [[ "$release_subject" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             npm install --global npm@12.2.3 --ignore-scripts
