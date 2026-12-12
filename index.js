@@ -1,15 +1,36 @@
+// src/targets.ts
+function nativeTarget(platform, arch, linuxAbi) {
+  const base = platform + "-" + arch;
+  if (platform === "android" && arch === "arm")
+    return base + "-eabi";
+  if (platform === "win32")
+    return base + "-msvc";
+  if (platform !== "linux")
+    return base;
+  const abi = linuxAbi();
+  return base + "-" + (arch === "arm" && abi === "gnu" ? "gnueabihf" : abi);
+}
+
 // src/bridge.ts
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 // package.json
-var version = "0.3.4";
+var version = "0.3.5";
 var optionalDependencies = {
-  "@xingwangzhe/bfs-rs-linux-x64-gnu": "workspace:*",
-  "@xingwangzhe/bfs-rs-win32-x64-msvc": "workspace:*",
-  "@xingwangzhe/bfs-rs-linux-x64-musl": "workspace:*",
-  "@xingwangzhe/bfs-rs-linux-arm64-gnu": "workspace:*",
+  "@xingwangzhe/bfs-rs-android-arm-eabi": "workspace:*",
+  "@xingwangzhe/bfs-rs-android-arm64": "workspace:*",
   "@xingwangzhe/bfs-rs-darwin-arm64": "workspace:*",
-  "@xingwangzhe/bfs-rs-darwin-x64": "workspace:*"
+  "@xingwangzhe/bfs-rs-darwin-x64": "workspace:*",
+  "@xingwangzhe/bfs-rs-freebsd-x64": "workspace:*",
+  "@xingwangzhe/bfs-rs-linux-arm-gnueabihf": "workspace:*",
+  "@xingwangzhe/bfs-rs-linux-arm64-gnu": "workspace:*",
+  "@xingwangzhe/bfs-rs-linux-arm64-musl": "workspace:*",
+  "@xingwangzhe/bfs-rs-linux-x64-gnu": "workspace:*",
+  "@xingwangzhe/bfs-rs-linux-x64-musl": "workspace:*",
+  "@xingwangzhe/bfs-rs-wasm32-wasi": "workspace:*",
+  "@xingwangzhe/bfs-rs-win32-arm64-msvc": "workspace:*",
+  "@xingwangzhe/bfs-rs-win32-ia32-msvc": "workspace:*",
+  "@xingwangzhe/bfs-rs-win32-x64-msvc": "workspace:*"
 };
 
 // src/bridge.ts
@@ -22,20 +43,12 @@ function linuxAbi() {
     return report?.sharedObjects?.some((path) => /(?:ld-|libc\.)musl/.test(path)) ? "musl" : "gnu";
   }
 }
-function binding() {
+function resolveTarget(target) {
   const env = process.env;
-  if (env.NAPI_RS_FORCE_WASI === "error" || env.NAPI_RS_WASI_FLAVOR) {
-    throw new Error("bfs-rs ships native binaries only; no WASI target is packaged");
-  }
-  if (env.NAPI_RS_NATIVE_LIBRARY_PATH)
-    return load(env.NAPI_RS_NATIVE_LIBRARY_PATH);
-  const { arch, platform } = process;
-  const abi = platform === "linux" ? "-" + linuxAbi() : platform === "win32" ? "-msvc" : "";
-  const target = platform + "-" + arch + abi;
   const pkg = "@xingwangzhe/bfs-rs-" + target;
   if (!Object.hasOwn(optionalDependencies, pkg))
     throw new Error("Unsupported bfs-rs target: " + target);
-  const local = "./bfs-rs." + target + ".node";
+  const local = target === "wasm32-wasi" ? "./bfs-rs.wasi.cjs" : "./bfs-rs." + target + ".node";
   try {
     return load(local);
   } catch (error) {
@@ -50,6 +63,24 @@ function binding() {
     }
   }
   return load(pkg);
+}
+function binding() {
+  const { NAPI_RS_NATIVE_LIBRARY_PATH: override, NAPI_RS_FORCE_WASI: force, NAPI_RS_WASI_FLAVOR: flavor } = process.env;
+  if (flavor && flavor !== "wasm32-wasi")
+    throw new Error("Unsupported WASI flavor: " + flavor);
+  const wasm = () => resolveTarget("wasm32-wasi");
+  const native = () => override ? load(override) : resolveTarget(nativeTarget(process.platform, process.arch, linuxAbi));
+  const strict = force === "error" || Boolean(flavor);
+  const preferWasi = strict || force === "true";
+  const errors = [];
+  for (const attempt of strict ? [wasm] : preferWasi ? [wasm, native] : [native, wasm]) {
+    try {
+      return attempt();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  throw new AggregateError(errors, "Cannot load bfs-rs. Enable optional dependencies or install WASI: npm install --cpu=wasm32 @xingwangzhe/bfs-rs@" + version);
 }
 var native = binding();
 var __napiBindingTarget = native.__napiBindingTarget ?? "native";

@@ -16,6 +16,15 @@ npm install @xingwangzhe/bfs-rs
 
 主包只包含 ESM 加载器和类型声明。CI 将各平台原生二进制发布为独立的作用域子包，npm 只安装当前平台对应的可选依赖。
 
+原生目标：macOS x64/arm64、Windows x64/ia32/arm64、Linux x64/arm64（glibc 和 musl）、Linux armv7 硬浮点（glibc）、FreeBSD x64、Android arm/arm64。Android 在 CI 检查 ELF 架构和 Node-API 导出；真机可在 Termux 的 Node 24 下将对应二进制放在仓库根目录，运行 `node --experimental-strip-types --test bfs.test.ts`。
+
+默认优先加载原生包，缺失时尝试已安装的 WASI。若要单独使用多线程 WASI，在空项目用 Node 24 安装**主包**并强制验证，预期输出 `wasm32-wasi`（Bash）：
+
+```sh
+npm install --cpu=wasm32 @xingwangzhe/bfs-rs@0.3.5
+NAPI_RS_FORCE_WASI=error node --input-type=module -e 'import {__napiBindingTarget} from "@xingwangzhe/bfs-rs"; console.log(__napiBindingTarget)'
+```
+
 ## 数据格式
 
 使用 **CSR（Compressed Sparse Row）**：

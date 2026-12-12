@@ -77,6 +77,27 @@ jobs:
           - host: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             build: bun run build:pgo --select --target aarch64-unknown-linux-gnu --zig-glibc 2.17
+          - host: windows-latest
+            target: i686-pc-windows-msvc
+            build: bunx --no-install napi build --platform --release --no-js --target i686-pc-windows-msvc -- --locked
+          - host: windows-latest
+            target: aarch64-pc-windows-msvc
+            build: bunx --no-install napi build --platform --release --no-js --target aarch64-pc-windows-msvc -- --locked
+          - host: ubuntu-latest
+            target: armv7-unknown-linux-gnueabihf
+            build: bunx --no-install napi build --platform --release --no-js --target armv7-unknown-linux-gnueabihf --use-napi-cross -- --locked
+          - host: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            build: bunx --no-install napi build --platform --release --no-js --target aarch64-unknown-linux-musl -x -- --locked
+          - host: ubuntu-latest
+            target: aarch64-linux-android
+            build: bunx --no-install napi build --platform --release --no-js --target aarch64-linux-android -- --locked
+          - host: ubuntu-latest
+            target: armv7-linux-androideabi
+            build: bunx --no-install napi build --platform --release --no-js --target armv7-linux-androideabi -- --locked
+          - host: ubuntu-latest
+            target: wasm32-wasip1-threads
+            build: bun run build:wasi
     name: stable - ${{ matrix.settings.target }} - node@24
     runs-on: ${{ matrix.settings.host }}
     steps:
@@ -106,12 +127,12 @@ jobs:
             target/
           key: ${{ matrix.settings.target }}-cargo-${{ matrix.settings.host }}
       - uses: mlugg/setup-zig@v2.2.1
-        if: ${{ contains(matrix.settings.target, 'linux') }}
+        if: ${{ contains(matrix.settings.target, 'unknown-linux') }}
         with:
           version: 0.17.0
       - name: Install cargo-zigbuild
         uses: taiki-e/install-action@v2.86.3
-        if: ${{ contains(matrix.settings.target, 'linux') }}
+        if: ${{ contains(matrix.settings.target, 'unknown-linux') }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -123,7 +144,32 @@ jobs:
       - name: Build
         run: ${{ matrix.settings.build }}
         shell: bash
+      - name: Verify Android ABI and Node-API registration
+        if: contains(matrix.settings.target, 'android')
+        shell: bash
+        run: |
+          machine=ARM
+          if [[ "${{ matrix.settings.target }}" == aarch64-* ]]; then machine=AArch64; fi
+          readelf -h bfs-rs.android-*.node | grep -E "Machine: +$machine$"
+          readelf --dyn-syms -W bfs-rs.android-*.node | grep 'napi_register_module_v1$'
+      - name: Test threaded WASI on Node
+        if: startsWith(matrix.settings.target, 'wasm32')
+        run: NAPI_RS_FORCE_WASI=error UV_THREADPOOL_SIZE=4 bun run test
+      - name: Upload WASI module and generated runtime
+        if: startsWith(matrix.settings.target, 'wasm32')
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: bindings-${{ matrix.settings.target }}
+          path: |
+            bfs-rs.wasm32-wasi.wasm
+            bfs-rs.wasi.cjs
+            bfs-rs.wasi.d.cts
+            bfs-rs.wasi-browser.js
+            wasi-worker.mjs
+            wasi-worker-browser.mjs
+          if-no-files-found: error
       - name: Upload PGO build record
+        if: contains(matrix.settings.build, 'build:pgo')
         uses: actions/upload-artifact@v7.0.1
         with:
           name: pgo-${{ matrix.settings.target }}
@@ -132,11 +178,63 @@ jobs:
             target/pgo/${{ matrix.settings.target }}/benchmark.json
           if-no-files-found: error
       - name: Upload artifact
+        if: "!startsWith(matrix.settings.target, 'wasm32')"
         uses: actions/upload-artifact@v7.0.1
         with:
           name: bindings-${{ matrix.settings.target }}
           path: ${{ env.APP_NAME }}.*.node
           if-no-files-found: error
+  build-freebsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cross-platform-actions/action@v1.8.0
+        with:
+          operating_system: freebsd
+          version: '15.0'
+          memory: 8G
+          cpu_count: 3
+          shell: bash
+          run: |
+            set -e
+            sudo pkg install -y curl node
+            curl https://sh.rustup.rs -sSf --output rustup.sh
+            sh rustup.sh -y --profile minimal --default-toolchain stable
+            source "$HOME/.cargo/env"
+            export CARGO_TARGET_DIR="$HOME/bfs-build"
+            cargo build --locked --release
+            cp "$CARGO_TARGET_DIR/release/libbfs_rs.so" bfs-rs.freebsd-x64.node
+            node --experimental-strip-types --test bfs.test.ts
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: bindings-x86_64-unknown-freebsd
+          path: bfs-rs.freebsd-x64.node
+          if-no-files-found: error
+  test-win32-ia32:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: 22
+          architecture: x86
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: bindings-i686-pc-windows-msvc
+      - run: node --experimental-strip-types --test bfs.test.ts
+  test-armv7:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: bindings-armv7-unknown-linux-gnueabihf
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm
+      - run: docker run --rm --platform linux/arm/v7 -v "$PWD:/work:ro" -w /work -e RAYON_NUM_THREADS=2 node:22-slim node --experimental-strip-types --test bfs.test.ts
   test-macOS-windows-binding:
     name: Test bindings on ${{ matrix.settings.target }} - node@${{ matrix.node }}
     needs:
@@ -151,6 +249,8 @@ jobs:
             target: aarch64-apple-darwin
           - host: windows-latest
             target: x86_64-pc-windows-msvc
+          - host: windows-11-arm
+            target: aarch64-pc-windows-msvc
         node:
           - "24"
           - "26"
@@ -189,6 +289,7 @@ jobs:
           - x86_64-unknown-linux-gnu
           - x86_64-unknown-linux-musl
           - aarch64-unknown-linux-gnu
+          - aarch64-unknown-linux-musl
         node:
           - "24"
           - "26"
@@ -272,14 +373,15 @@ jobs:
             benchmark.json
             target/pgo/*/benchmark.json
             target/pgo/*/build.json
-  publish:
-    name: Publish
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  package:
+    name: Check 15 release tarballs
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write
+      contents: read
     needs:
+      - build-freebsd
+      - test-armv7
+      - test-win32-ia32
       - lint
       - benchmark
       - test-macOS-windows-binding
@@ -305,24 +407,50 @@ jobs:
         uses: actions/download-artifact@v8.0.1
         with:
           path: artifacts
-      - name: Move artifacts to root
+          pattern: bindings-*
+      - name: Assemble and exercise release
         run: |
-          find artifacts -type f \( -name "*.node" -o -name "*.wasm" \) -exec cp {} . \;
-      - name: Split platform packages
-        run: bunx --no-install napi artifacts --output-dir artifacts --npm-dir npm
-      - name: List packages
-        run: ls -la *.node 2>/dev/null || true
-        shell: bash
-      - name: Check all six split binaries
-        run: |
+          bunx --no-install napi artifacts --output-dir artifacts --npm-dir npm
+          if [[ -d npm/wasm32-wasi/node_modules ]]; then
+            mv npm/wasm32-wasi/node_modules "$RUNNER_TEMP/wasm-dev-deps"
+          fi
+          bunx --no-install napi pre-publish --npm-dir npm --tag-style npm --no-gh-release --skip-optional-publish
           bun scripts/check-platforms.ts --artifacts
           bun scripts/test-packed.ts
+          PACK_ONLY=1 node --experimental-strip-types scripts/publish-trusted.ts "$(node -p 'require("./package.json").version')"
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: release-input
+          path: |
+            npm/
+            index.js
+            index.d.ts
+            package.json
+          if-no-files-found: error
+  publish:
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: release-input
       - name: Publish platform tarballs and main package via OIDC
         shell: bash
         run: |
           release_subject="$(git log -1 --format=%s)"
           if [[ "$release_subject" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            bunx --no-install napi pre-publish --npm-dir npm --tag-style npm --no-gh-release --skip-optional-publish
+            npm install --global npm@12.2.3 --ignore-scripts
             unset NODE_AUTH_TOKEN NPM_TOKEN
             node --experimental-strip-types scripts/publish-trusted.ts "$release_subject"
           else

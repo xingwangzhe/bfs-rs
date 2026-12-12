@@ -136,3 +136,7 @@ wasi-worker*.mjs
 !/npm/
 !/npm/*/
 !/npm/*/package.json
+
+/bfs-rs.wasi.cjs
+/bfs-rs.wasi.d.cts
+/browser.js

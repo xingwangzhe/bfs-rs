@@ -16,6 +16,15 @@ npm install @xingwangzhe/bfs-rs
 
 The root package contains only the ESM loader and types. CI publishes each native binary as a scoped platform package, and npm installs only the matching optional dependency.
 
+Native targets: macOS x64/arm64, Windows x64/ia32/arm64, Linux x64/arm64 (glibc or musl), Linux armv7 hard-float (glibc), FreeBSD x64 and Android arm/arm64. CI checks the Android ELF ABI and Node-API export; run `node --experimental-strip-types --test bfs.test.ts` next to the matching binary in Termux with Node 24 for device verification.
+
+To opt into threaded WASI, install the **root** in a clean Node 24 project. It prints `wasm32-wasi`. The loader otherwise tries native first, then WASI if installed. Bash example:
+
+```sh
+npm install --cpu=wasm32 @xingwangzhe/bfs-rs@0.3.5
+NAPI_RS_FORCE_WASI=error node --input-type=module -e 'import {__napiBindingTarget} from "@xingwangzhe/bfs-rs"; console.log(__napiBindingTarget)'
+```
+
 ## Data Format
 
 Uses **CSR (Compressed Sparse Row)**:

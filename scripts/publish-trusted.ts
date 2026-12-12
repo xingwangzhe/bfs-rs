@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
-interface Manifest { name: string; version: string; optionalDependencies?: Record<string, string> }
+interface Manifest { name: string; version: string; files: string[]; optionalDependencies?: Record<string, string> }
 interface Packed { name: string; version: string; filename: string; integrity: string; files: { path: string }[] }
 interface RegistryVersion { dist?: { integrity?: string; attestations?: { url?: string } } }
 const requested = process.argv[2];
@@ -13,7 +13,7 @@ const tag = requested.includes("-") ? "next" : "latest";
 const root = JSON.parse(readFileSync("package.json", "utf8")) as Manifest;
 assert.equal(root.version, requested);
 const natives = readdirSync("npm", { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => join("npm", entry.name)).sort();
-assert.equal(natives.length, 6);
+assert.equal(natives.length, 14);
 const temp = mkdtempSync(join(tmpdir(), "native-trusted-publish-"));
 const registry = "https://registry.npmjs.org";
 async function lookup(pack: Packed): Promise<RegistryVersion | undefined> {
@@ -38,22 +38,28 @@ try {
     assert.equal(pack.name, manifest.name);
     assert.equal(pack.version, requested);
     assert.equal(pack.filename, basename(pack.filename));
-    assert.equal(pack.files.filter((entry) => entry.path.endsWith(".node")).length, dir === "." ? 0 : 1);
+    const files = pack.files.map(entry => entry.path);
+    for (const file of manifest.files) assert.ok(files.includes(file), "Missing file: " + file);
+    assert.equal(files.filter(file => file.endsWith(".node") || file.endsWith(".wasm")).length, dir === "." ? 0 : 1);
     packed.push(pack);
   }
-  assert.equal(new Set(packed.map((pack) => pack.name)).size, 7);
+  assert.equal(new Set(packed.map((pack) => pack.name)).size, 15);
   if (process.env.PACK_ONLY === "1") {
-    console.log("Verified all seven package tarballs without publishing");
+    console.log("Verified all 15 package tarballs without publishing");
   } else {
     assert.equal(process.env.GITHUB_ACTIONS, "true", "Publishing is GitHub Actions-only");
     assert.ok(process.env.ACTIONS_ID_TOKEN_REQUEST_URL, "Trusted Publishing OIDC is not available");
     assert.ok(!process.env.NODE_AUTH_TOKEN && !process.env.NPM_TOKEN, "Use GitHub OIDC, not an npm token");
+    const existing = new Set<string>();
     for (const pack of packed) {
       const before = await lookup(pack);
       if (before) {
         verify(pack, before);
-        continue;
+        existing.add(pack.name);
       }
+    }
+    for (const pack of packed) {
+      if (existing.has(pack.name)) continue;
       const args = ["publish", join(temp, pack.filename), "--ignore-scripts", "--registry", registry, "--tag", tag, "--access", "public", "--provenance"];
       for (let attempt = 1; attempt <= 2; attempt++) {
         const result = spawnSync("npm", args, { cwd: temp, encoding: "utf8", timeout: 200_000 });
@@ -70,6 +76,13 @@ try {
         }
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 5000));
       }
+      let remote = await lookup(pack);
+      for (let attempt = 0; attempt < 8 && !remote?.dist?.attestations?.url; attempt++) {
+        await new Promise(resolveDelay => setTimeout(resolveDelay, 4000));
+        remote = await lookup(pack);
+      }
+      assert.ok(remote, "Not visible on npm: " + pack.name);
+      verify(pack, remote);
     }
   }
 } finally {
