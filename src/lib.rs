@@ -39,7 +39,7 @@ pub struct BfsHistogramBatchResult {
 
 #[napi(object)]
 pub struct MergedHistogram {
-    pub histogram: Vec<u32>,
+    pub histogram: Vec<f64>,
     pub max_distance: u32,
 }
 
@@ -379,7 +379,7 @@ fn merged_histogram_independent(graph: &Graph) -> MergedHistogram {
             },
         );
     MergedHistogram {
-        histogram: bins.into_iter().map(|v| v as u32).collect(),
+        histogram: bins.into_iter().map(|v| v as f64).collect(),
         max_distance,
     }
 }
@@ -407,7 +407,7 @@ impl MultiScratch {
         }
     }
 
-    fn run_dispatch<const WEIGHTED: bool>(
+    fn run_dispatch<const WEIGHTED: bool, const LEAVES: bool>(
         &mut self,
         graph: &Graph,
         sources: &[u32],
@@ -417,25 +417,25 @@ impl MultiScratch {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if std::is_x86_feature_detected!("popcnt") {
             // SAFETY: runtime detection preserves the generic x86 CPU baseline.
-            return unsafe { self.run_popcnt::<WEIGHTED>(graph, sources, weights, bins) };
+            return unsafe { self.run_popcnt::<WEIGHTED, LEAVES>(graph, sources, weights, bins) };
         }
-        self.run::<WEIGHTED>(graph, sources, weights, bins)
+        self.run::<WEIGHTED, LEAVES>(graph, sources, weights, bins)
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[target_feature(enable = "popcnt")]
-    unsafe fn run_popcnt<const WEIGHTED: bool>(
+    unsafe fn run_popcnt<const WEIGHTED: bool, const LEAVES: bool>(
         &mut self,
         graph: &Graph,
         sources: &[u32],
         weights: &[u32],
         bins: &mut Vec<u64>,
     ) -> u32 {
-        self.run::<WEIGHTED>(graph, sources, weights, bins)
+        self.run::<WEIGHTED, LEAVES>(graph, sources, weights, bins)
     }
 
     #[inline(always)]
-    fn run<const WEIGHTED: bool>(
+    fn run<const WEIGHTED: bool, const LEAVES: bool>(
         &mut self,
         graph: &Graph,
         sources: &[u32],
@@ -458,6 +458,7 @@ impl MultiScratch {
         let active_mask = u64::MAX >> (64 - sources.len());
         while !self.frontier.is_empty() {
             let mut count = 0u64;
+            let mut children = 0u64;
             if self.frontier.len() > graph.n / 8 {
                 for (v, row) in graph.rev_offsets.windows(2).enumerate() {
                     let missing = active_mask & !self.seen[v];
@@ -479,6 +480,9 @@ impl MultiScratch {
                         self.seen[v] |= fresh;
                         self.next[v] = fresh;
                         let pairs = fresh.count_ones() as u64;
+                        if LEAVES {
+                            children += pairs * weights[v] as u64;
+                        }
                         count += if WEIGHTED {
                             pairs * weights[v] as u64
                         } else {
@@ -505,6 +509,9 @@ impl MultiScratch {
                             self.seen[v] |= fresh;
                             self.next[v] |= fresh;
                             let pairs = fresh.count_ones() as u64;
+                            if LEAVES {
+                                children += pairs * weights[v] as u64;
+                            }
                             count += if WEIGHTED {
                                 pairs * weights[v] as u64
                             } else {
@@ -517,8 +524,14 @@ impl MultiScratch {
             if count == 0 {
                 break;
             }
-            if depth == bins.len() {
-                bins.push(0);
+            let end = depth + if LEAVES { 3 } else { 1 };
+            if end > bins.len() {
+                bins.resize(end, 0);
+            }
+            if LEAVES {
+                let parents = weights[sources[0] as usize] as u64;
+                bins[depth + 1] += count * parents + children;
+                bins[depth + 2] += children * parents;
             }
             bins[depth] += if WEIGHTED {
                 count * weights[sources[0] as usize] as u64
@@ -540,8 +553,11 @@ fn merged_histogram_internal(graph: &Graph) -> MergedHistogram {
     if graph.n < 64 || graph.offsets.windows(2).all(|row| row[1] - row[0] <= 2) {
         return merged_histogram_independent(graph);
     }
+    if let Some((core, leaves, internal)) = fold_leaves(graph) {
+        return merged_histogram_weighted::<true>(&core, &leaves, internal);
+    }
     if let Some((quotient, weights, internal_pairs)) = twin_quotient(graph) {
-        return merged_histogram_weighted(&quotient, &weights, internal_pairs);
+        return merged_histogram_weighted::<false>(&quotient, &weights, internal_pairs);
     }
     merged_histogram_multi(graph)
 }
@@ -555,7 +571,7 @@ fn merged_histogram_multi(graph: &Graph) -> MergedHistogram {
                 let sources: Vec<u32> = (batch * 64..((batch + 1) * 64).min(graph.n))
                     .map(|source| source as u32)
                     .collect();
-                let depth = scratch.run_dispatch::<false>(graph, &sources, &[], &mut bins);
+                let depth = scratch.run_dispatch::<false, false>(graph, &sources, &[], &mut bins);
                 (scratch, bins, max_distance.max(depth))
             },
         )
@@ -571,7 +587,7 @@ fn merged_histogram_multi(graph: &Graph) -> MergedHistogram {
             },
         );
     MergedHistogram {
-        histogram: bins.into_iter().map(|v| v as u32).collect(),
+        histogram: bins.into_iter().map(|v| v as f64).collect(),
         max_distance,
     }
 }
@@ -639,7 +655,70 @@ fn twin_quotient(graph: &Graph) -> Option<(Graph, Vec<u32>, [u64; 2])> {
     ))
 }
 
-fn merged_histogram_weighted(
+/// Fold one layer of pendant vertices in a symmetric graph. A path between
+/// different retained vertices cannot pass through a leaf. For parents at
+/// distance d with a and b children, count 1, a+b and a*b ordered pairs at
+/// d, d+1 and d+2. Siblings and parent-child pairs are accounted for here.
+/// Keep both ends of a two-vertex component, as well as isolated self-loops.
+fn fold_leaves(graph: &Graph) -> Option<(Graph, Vec<u32>, [u64; 2])> {
+    let rows = &graph.offsets;
+    if rows != &graph.rev_offsets
+        || rows.windows(2).filter(|r| r[1] - r[0] == 1).count() < graph.n / 4
+    {
+        return None;
+    }
+    let mut rank = vec![u32::MAX; graph.n];
+    let mut weights = Vec::new();
+    for (u, row) in rows.windows(2).enumerate() {
+        if row[1] - row[0] == 1 {
+            let v = graph.adj[row[0] as usize] as usize;
+            if rows[v + 1] - rows[v] > 1 {
+                continue;
+            }
+        }
+        rank[u] = weights.len() as u32;
+        weights.push(0);
+    }
+    if graph.n - weights.len() < graph.n / 4 {
+        return None;
+    }
+    // Matching degree alone is insufficient for directed graphs.
+    let mut sorted = graph.adj.clone();
+    for row in rows.windows(2) {
+        sorted[row[0] as usize..row[1] as usize].sort_unstable();
+    }
+    if sorted != graph.rev_adj {
+        return None;
+    }
+    let mut internal = [0; 2];
+    let mut adj = Vec::new();
+    let mut offsets = vec![0];
+    for (u, row) in rows.windows(2).enumerate() {
+        if rank[u] == u32::MAX {
+            continue;
+        }
+        let mut count = 0u64;
+        for &v in &sorted[row[0] as usize..row[1] as usize] {
+            let id = rank[v as usize];
+            if id == u32::MAX {
+                count += 1;
+            } else {
+                adj.push(id);
+            }
+        }
+        weights[rank[u] as usize] = count as u32;
+        internal[0] += 2 * count;
+        internal[1] += count * count - count;
+        offsets.push(adj.len() as u32);
+    }
+    Some((
+        Graph::new(adj, offsets, weights.len()).expect("valid core CSR"),
+        weights,
+        internal,
+    ))
+}
+
+fn merged_histogram_weighted<const LEAVES: bool>(
     graph: &Graph,
     weights: &[u32],
     internal_pairs: [u64; 2],
@@ -659,7 +738,11 @@ fn merged_histogram_weighted(
         .fold(
             || (MultiScratch::new(graph.n), vec![0u64; 128], 0u32),
             |(mut scratch, mut bins, max_distance), sources| {
-                let depth = scratch.run_dispatch::<true>(graph, sources, weights, &mut bins);
+                let depth = if LEAVES {
+                    scratch.run_dispatch::<false, true>(graph, sources, weights, &mut bins)
+                } else {
+                    scratch.run_dispatch::<true, false>(graph, sources, weights, &mut bins)
+                };
                 (scratch, bins, max_distance.max(depth))
             },
         )
@@ -674,6 +757,13 @@ fn merged_histogram_weighted(
                 (left, left_max.max(right_max))
             },
         );
+    if LEAVES {
+        max_distance = bins
+            .iter()
+            .rposition(|&x| x != 0)
+            .map_or(0, |i| i as u32 + 1);
+        bins.truncate((max_distance as usize).max(128));
+    }
     for (index, count) in internal_pairs.into_iter().enumerate() {
         bins[index] += count;
         if count > 0 {
@@ -681,7 +771,7 @@ fn merged_histogram_weighted(
         }
     }
     MergedHistogram {
-        histogram: bins.into_iter().map(|v| v as u32).collect(),
+        histogram: bins.into_iter().map(|v| v as f64).collect(),
         max_distance,
     }
 }

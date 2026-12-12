@@ -308,3 +308,47 @@ test("unused CSR storage does not create incoming arcs during pull traversal", (
   assert.deepEqual(graph.one(1).distances, referenceDistances(adjacency, rowOffsets, nodeCount, 1));
   assert.deepEqual(graph.mergedHistogram(), referenceMerged(adjacency, rowOffsets, nodeCount));
 });
+
+test("pendant folding preserves every ordered pair on random and asymmetric graphs", () => {
+  let seed = 5729;
+  const rand = (limit: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % limit;
+  };
+  for (const size of [31, 63, 64, 65, 128, 129]) {
+    for (let trial = 0; trial < 8; trial++) {
+      const edges: number[][] = [];
+      const connect = (a: number, b: number) => edges.push([a, b], [b, a]);
+      for (let i = 1; i < size; i++) connect(i - 1, i);
+      // Leave the chain long on trial zero; cover depth shifts beyond 128.
+      if (trial) for (let i = 0; i < size; i++) connect(rand(size), rand(size));
+      for (let i = 0; i < size; i++) connect(size + i, trial ? rand(size) : i);
+      connect(0, 1); // repeated edges
+      connect(size * 2, size * 2 + 1); // disconnected two-vertex component
+      edges.push([size * 2 + 2, size * 2 + 2]); // isolated self-loop
+      // Identical in/out degrees but a non-symmetric adjacency matrix.
+      if (trial % 2) edges.push([0, 1], [1, 2], [2, 0]);
+      const count = size * 2 + 4;
+      const csr = csrFromEdges(count, edges);
+      const reference = referenceMerged(csr.adj, csr.offsets, count);
+      const graph = createBfsGraph(Uint32Array.from(csr.adj), Uint32Array.from(csr.offsets), count);
+      assert.deepEqual(graph.mergedHistogram(), reference, `size=${size}, trial=${trial}`);
+      assert.deepEqual(bfsMergedHistogram(csr.adj, csr.offsets, count), reference);
+    }
+  }
+});
+
+test("star histogram does not truncate ordered counts to 32 bits", () => {
+  const leaves = 65537;
+  const count = leaves + 1;
+  const a = new Uint32Array(2 * leaves);
+  const o = new Uint32Array(count + 1);
+  for (let i = 1; i <= leaves; i++) {
+    a[i - 1] = i;
+    o[i] = leaves + i - 1;
+  }
+  o[count] = a.length;
+  const result = createBfsGraph(a, o, count).mergedHistogram();
+  assert.equal(result.maxDistance, 2);
+  assert.deepEqual(result.histogram.slice(0, 2), [2 * leaves, leaves * (leaves - 1)]);
+});

@@ -1,6 +1,6 @@
 {
   "name": "@xingwangzhe/bfs-rs",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Fast Rust-powered breadth-first search (BFS) for large graphs with Rayon. Installs only the native binary for your platform.",
   "keywords": [
     "bfs",
@@ -33,12 +33,10 @@
     "prepublishOnly": "napi pre-publish --npm-dir npm --tag-style npm --no-gh-release"
   },
   "devDependencies": {
-    "@napi-rs/cli": "^3.10.12",
-    "@oxc-node/core": "^0.1.7",
-    "ava": "^8.4.0",
-    "oxlint": "^1.94.0",
+    "@napi-rs/cli": "^3.12.0",
+    "oxlint": "^1.97.0",
     "typescript": "~6.0.3",
-    "@types/node": "^26.6.6"
+    "@types/node": "^26.6.12"
   },
   "overrides": {
     "brace-expansion": "^5.0.9",

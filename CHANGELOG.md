@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.3
+
+- Compute exact merged histograms on leaf-heavy undirected graphs by folding pendant vertices and restoring all ordered pair counts.
+- Avoid truncating bins above 2³²−1; keep the same JavaScript number[] and all existing exports.
+- Refresh napi-rs and the ESM loader, remove unused AVA and OXC test tooling, and check six platform packages in CI.
+
 ## 0.3.2 — 2026-11-18
 
 - Split native bindings into platform-specific scoped npm packages; the root package now ships the matching platform dependency only.

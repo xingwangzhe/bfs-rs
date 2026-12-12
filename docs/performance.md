@@ -2,9 +2,9 @@
 
 Release builds use `opt-level = 3`, full (`fat`) LTO, one code-generation unit, and disabled incremental compilation. The CPU instruction baseline and panic-unwind behavior remain compatible with the existing package.
 
-`bun run build:pgo` additionally builds an instrumented addon, executes deterministic representative workloads, merges its raw counters with the toolchain-matched `llvm-profdata`, then builds the final addon with `-Cprofile-use`. Install the tools with `rustup component add llvm-tools-preview` first. Training runs on a matching native host; Linux x64 musl training uses Node 24 in an Alpine container. For the font package GNU builds, use `--zig-glibc 2.28` to preserve the matching C/C++ sysroot and glibc baseline.
+`bun run build:pgo` additionally builds an instrumented addon, executes deterministic representative workloads, merges its raw counters with the toolchain-matched `llvm-profdata`, then builds the final addon with `-Cprofile-use`. Install the tools with `rustup component add llvm-tools-preview` first. Training runs on a matching native host; Linux x64 musl training uses Node 24 in an Alpine container. For GNU Linux builds, CI uses `--zig-glibc 2.17`.
 
-PGO applies to the Rust dependency graph. It does not apply to the font package's separately compiled C/C++ libraries. The release retains full LTO across Rust crates; no cross-language LTO or fast-math assumptions are introduced.
+PGO applies to the Rust dependency graph. The release retains full LTO across Rust crates; no cross-language LTO or fast-math assumptions are introduced.
 
 Use `bun run benchmark:pgo` (Node 24+, Bun, Rust, LLVM tools) to build an unprofiled baseline and the PGO candidate and compare them. Workload inputs differ between training and measurement. Reports use four Rayon threads, an ABBAAB process order, and the median of 21 warm samples per workload, with each sample calibrated to roughly 30 ms. They describe these synthetic workloads on the current machine, not a universal speedup. Profiles and binary sizes are not committed.
 
@@ -37,7 +37,25 @@ vertices are active. Pull reads incoming frontier masks, stops scanning a row
 once all missing source lanes have been found, and skips vertices already seen
 by every source in the batch. Otherwise it pushes only active outgoing rows.
 
-For undirected graphs, vertices with identical neighbor sets can be represented
+### Pendant reduction (0.3.3)
+
+For graphs with many leaves, first check that the transpose matches every sorted
+row **including multiplicity**. Equal degrees alone are insufficient. Fold
+only degree-one vertices whose neighbor has degree greater than one; require
+at least a quarter of the vertices (rounded down) to be removable. No path
+between two remaining vertices can use a leaf internally. For each ordered
+pair of distinct reachable parents at distance d with a and b leaves, restore
+1 pair at d, a+b at d+1, and a×b at d+2. For each parent separately add 2a
+at distance 1 and a(a−1) at distance 2. A two-vertex component stays intact;
+no counts cross components. Batches of 64 use equal source leaf counts, so
+one popcount and one target weight suffice per arrival. Counts accumulate
+as u64, then convert to JS numbers (exact through Number.MAX_SAFE_INTEGER).
+
+Related work: [Sarıyüce et al.](https://arxiv.org/abs/1209.6007) consider
+graph compression for centrality. The ordered histogram reconstruction
+above is specific to this implementation, not a centrality approximation.
+
+For other undirected graphs, vertices with identical neighbor sets can be represented
 by one weighted vertex. The implementation verifies every CSR row against its
 transpose before applying this reduction. Distances between different classes
 are unchanged. A discovered class contributes `sourceWeight * targetWeight`
@@ -85,3 +103,18 @@ sample, the exact full histogram and SHA-256, construction time, thread count,
 and process memory. On Linux prefer `linuxVmHwmKiB` or an enclosing
 `/usr/bin/time -v`: `getrusage().maxRSS` can include a peak inherited across an
 earlier `exec`, which can overstate the addon's actual peak in shell chains.
+
+### Dependency and packaging check (2026-12-12)
+
+- Registry checks: [napi 3.17.0](https://crates.io/crates/napi/3.17.0),
+  [napi-derive 3.8.0](https://crates.io/crates/napi-derive/3.8.0),
+  [napi-build 2.7.0](https://crates.io/crates/napi-build/2.7.0),
+  [Rayon 1.12.0](https://crates.io/crates/rayon/1.12.0) (unchanged).
+- [@napi-rs/cli 3.12.0](https://www.npmjs.com/package/@napi-rs/cli/v/3.12.0)
+  regenerates the ESM index.js; createRequire bridges the native addon.
+  [Oxlint 1.97.0](https://www.npmjs.com/package/oxlint/v/1.97.0) and
+  [Node types 26.6.12](https://www.npmjs.com/package/@types/node/v/26.6.12)
+  stay in their current major series. TypeScript remains on the 6.0 line.
+- Run `node scripts/check-platforms.js` on the checkout and add
+  `--artifacts` after CI splits all six native binaries. The root loader
+  and type declarations ship separately from the optional platform packages.
