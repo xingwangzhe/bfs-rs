@@ -384,24 +384,57 @@ fn merged_histogram_independent(graph: &Graph) -> MergedHistogram {
     }
 }
 
+// Keep the small 64-bit workspace for directed and uncompressed inputs.
+// Wider masks amortize adjacency scans over more sources on leaf-heavy graphs.
+trait Mask:
+    Send
+    + Copy
+    + Eq
+    + std::ops::BitOrAssign
+    + std::ops::Not<Output = Self>
+    + std::ops::BitAnd<Output = Self>
+    + std::ops::Shl<usize, Output = Self>
+    + std::ops::Shr<usize, Output = Self>
+    + From<u8>
+{
+    const WIDTH: usize;
+    fn popcount(self) -> u64;
+}
+
+impl Mask for u64 {
+    const WIDTH: usize = Self::BITS as usize;
+    #[inline(always)]
+    fn popcount(self) -> u64 {
+        self.count_ones() as u64
+    }
+}
+
+impl Mask for u128 {
+    const WIDTH: usize = Self::BITS as usize;
+    #[inline(always)]
+    fn popcount(self) -> u64 {
+        self.count_ones() as u64
+    }
+}
+
 /// Each bit represents an independent source, not a union of their distances.
 /// Level-synchronous propagation therefore computes the exact directed distance
-/// of every source/vertex pair while sharing adjacency scans across 64 searches.
+/// of every source/vertex pair while sharing adjacency scans across a full batch.
 /// See Then et al., "The More the Merrier: Efficient Multi-Source Graph Traversal".
-struct MultiScratch {
-    seen: Vec<u64>,
-    current: Vec<u64>,
-    next: Vec<u64>,
+struct MultiScratch<M> {
+    seen: Vec<M>,
+    current: Vec<M>,
+    next: Vec<M>,
     frontier: Vec<u32>,
     next_frontier: Vec<u32>,
 }
 
-impl MultiScratch {
+impl<M: Mask> MultiScratch<M> {
     fn new(n: usize) -> Self {
         Self {
-            seen: vec![0; n],
-            current: vec![0; n],
-            next: vec![0; n],
+            seen: vec![M::from(0); n],
+            current: vec![M::from(0); n],
+            next: vec![M::from(0); n],
             frontier: Vec::with_capacity(n),
             next_frontier: Vec::with_capacity(n),
         }
@@ -442,32 +475,32 @@ impl MultiScratch {
         weights: &[u32],
         bins: &mut Vec<u64>,
     ) -> u32 {
-        self.seen.fill(0);
-        self.current.fill(0);
-        self.next.fill(0);
+        self.seen.fill(M::from(0));
+        self.current.fill(M::from(0));
+        self.next.fill(M::from(0));
         self.frontier.clear();
         self.next_frontier.clear();
         for (lane, &source) in sources.iter().enumerate() {
             let source = source as usize;
-            let bit = 1u64 << lane;
+            let bit = M::from(1) << lane;
             self.seen[source] = bit;
             self.current[source] = bit;
             self.frontier.push(source as u32);
         }
         let mut depth = 0usize;
-        let active_mask = u64::MAX >> (64 - sources.len());
+        let active_mask = !M::from(0) >> (M::WIDTH - sources.len());
         while !self.frontier.is_empty() {
             let mut count = 0u64;
             let mut children = 0u64;
             if self.frontier.len() > graph.n / 8 {
                 for (v, row) in graph.rev_offsets.windows(2).enumerate() {
                     let missing = active_mask & !self.seen[v];
-                    if missing == 0 {
+                    if missing == M::from(0) {
                         continue;
                     }
                     let begin = row[0] as usize;
                     let end = row[1] as usize;
-                    let mut reachable = 0u64;
+                    let mut reachable = M::from(0);
                     for &u in &graph.rev_adj[begin..end] {
                         reachable |= self.current[u as usize];
                         if reachable & missing == missing {
@@ -475,11 +508,11 @@ impl MultiScratch {
                         }
                     }
                     let fresh = reachable & missing;
-                    if fresh != 0 {
+                    if fresh != M::from(0) {
                         self.next_frontier.push(v as u32);
                         self.seen[v] |= fresh;
                         self.next[v] = fresh;
-                        let pairs = fresh.count_ones() as u64;
+                        let pairs = fresh.popcount();
                         if LEAVES {
                             children += pairs * weights[v] as u64;
                         }
@@ -491,24 +524,24 @@ impl MultiScratch {
                     }
                 }
                 for &u in &self.frontier {
-                    self.current[u as usize] = 0;
+                    self.current[u as usize] = M::from(0);
                 }
             } else {
                 for &u in &self.frontier {
                     let bits = self.current[u as usize];
-                    self.current[u as usize] = 0;
+                    self.current[u as usize] = M::from(0);
                     let begin = graph.offsets[u as usize] as usize;
                     let end = graph.offsets[u as usize + 1] as usize;
                     for &v in &graph.adj[begin..end] {
                         let v = v as usize;
                         let fresh = bits & !self.seen[v];
-                        if fresh != 0 {
-                            if self.next[v] == 0 {
+                        if fresh != M::from(0) {
+                            if self.next[v] == M::from(0) {
                                 self.next_frontier.push(v as u32);
                             }
                             self.seen[v] |= fresh;
                             self.next[v] |= fresh;
-                            let pairs = fresh.count_ones() as u64;
+                            let pairs = fresh.popcount();
                             if LEAVES {
                                 children += pairs * weights[v] as u64;
                             }
@@ -554,10 +587,10 @@ fn merged_histogram_internal(graph: &Graph) -> MergedHistogram {
         return merged_histogram_independent(graph);
     }
     if let Some((core, leaves, internal)) = fold_leaves(graph) {
-        return merged_histogram_weighted::<true>(&core, &leaves, internal);
+        return merged_histogram_weighted::<true, u128>(&core, &leaves, internal);
     }
     if let Some((quotient, weights, internal_pairs)) = twin_quotient(graph) {
-        return merged_histogram_weighted::<false>(&quotient, &weights, internal_pairs);
+        return merged_histogram_weighted::<false, u64>(&quotient, &weights, internal_pairs);
     }
     merged_histogram_multi(graph)
 }
@@ -566,7 +599,7 @@ fn merged_histogram_multi(graph: &Graph) -> MergedHistogram {
     let (bins, max_distance) = (0..graph.n.div_ceil(64))
         .into_par_iter()
         .fold(
-            || (MultiScratch::new(graph.n), vec![0u64; 128], 0u32),
+            || (MultiScratch::<u64>::new(graph.n), vec![0u64; 128], 0u32),
             |(mut scratch, mut bins, max_distance), batch| {
                 let sources: Vec<u32> = (batch * 64..((batch + 1) * 64).min(graph.n))
                     .map(|source| source as u32)
@@ -718,7 +751,7 @@ fn fold_leaves(graph: &Graph) -> Option<(Graph, Vec<u32>, [u64; 2])> {
     ))
 }
 
-fn merged_histogram_weighted<const LEAVES: bool>(
+fn merged_histogram_weighted<const LEAVES: bool, M: Mask>(
     graph: &Graph,
     weights: &[u32],
     internal_pairs: [u64; 2],
@@ -731,12 +764,12 @@ fn merged_histogram_weighted<const LEAVES: bool>(
     }
     let batches: Vec<&[u32]> = groups
         .values()
-        .flat_map(|sources| sources.chunks(64))
+        .flat_map(|sources| sources.chunks(M::WIDTH))
         .collect();
     let (mut bins, mut max_distance) = batches
         .into_par_iter()
         .fold(
-            || (MultiScratch::new(graph.n), vec![0u64; 128], 0u32),
+            || (MultiScratch::<M>::new(graph.n), vec![0u64; 128], 0u32),
             |(mut scratch, mut bins, max_distance), sources| {
                 let depth = if LEAVES {
                     scratch.run_dispatch::<false, true>(graph, sources, weights, &mut bins)

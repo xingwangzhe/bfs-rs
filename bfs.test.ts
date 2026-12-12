@@ -352,3 +352,18 @@ test("star histogram does not truncate ordered counts to 32 bits", () => {
   assert.equal(result.maxDistance, 2);
   assert.deepEqual(result.histogram.slice(0, 2), [2 * leaves, leaves * (leaves - 1)]);
 });
+
+test("pendant reduction covers every bit of full and partial 128-source masks", () => {
+  for (const parents of [127, 128, 129, 255, 256, 257]) {
+    const edges: number[][] = [];
+    // Every core vertex has the same leaf count, so batches cross both words.
+    for (let i = 0; i < parents; i++) {
+      const next = (i + 1) % parents;
+      edges.push([i, next], [next, i], [i, i + parents], [i + parents, i]);
+    }
+    const count = 2 * parents;
+    const csr = csrFromEdges(count, edges);
+    const graph = createBfsGraph(Uint32Array.from(csr.adj), Uint32Array.from(csr.offsets), count);
+    assert.deepEqual(graph.mergedHistogram(), referenceMerged(csr.adj, csr.offsets, count));
+  }
+});

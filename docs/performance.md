@@ -18,13 +18,13 @@ Linux Zig builds use a small compiler-driver shim to forward rustc's PGO `-u SYM
 
 ## Exact merged histograms
 
-`mergedHistogram()` uses 64 independent source lanes in each `u64`, following the
+`mergedHistogram()` uses one bit per independent source, following the
 MS-BFS approach described by [Then et al., VLDB 2014](https://www.vldb.org/pvldb/vol8/p449-then.pdf).
 Each vertex stores the sources that have seen it, the sources arriving at the
 current distance, and the sources arriving at the next distance. A source bit is
 counted only at its first arrival, so the result preserves directed shortest-path
 distances. This is exact traversal, with no sampling or approximate distances.
-Rayon parallelizes independent 64-source batches, avoiding shared visitation
+Rayon parallelizes independent source batches, avoiding shared visitation
 atomics and a synchronization barrier for every graph level. The implementation
 uses portable Rust integer operations and the existing generic target baseline.
 On x86, a runtime CPU feature check selects a POPCNT-enabled copy of the kernel
@@ -37,6 +37,17 @@ vertices are active. Pull reads incoming frontier masks, stops scanning a row
 once all missing source lanes have been found, and skips vertices already seen
 by every source in the batch. Otherwise it pushes only active outgoing rows.
 
+### Batch width
+
+The ordinary and twin-quotient traversals keep 64-bit masks. Only the
+pendant-reduced kernel uses portable Rust `u128`, halving the number of
+full batches at the cost of 24 additional bytes per retained vertex per
+worker (three wider masks). A partial batch masks off unused lanes. No
+new CPU feature is required. This is a different tradeoff from
+[Parallel Cluster-BFS](https://arxiv.org/abs/2410.17226), which exploits
+distance bounds on the source cluster. Equal leaf weights need not imply
+nearby sources, so this implementation assumes no such bound.
+
 ### Pendant reduction (0.3.3)
 
 For graphs with many leaves, first check that the transpose matches every sorted
@@ -47,7 +58,7 @@ between two remaining vertices can use a leaf internally. For each ordered
 pair of distinct reachable parents at distance d with a and b leaves, restore
 1 pair at d, a+b at d+1, and a×b at d+2. For each parent separately add 2a
 at distance 1 and a(a−1) at distance 2. A two-vertex component stays intact;
-no counts cross components. Batches of 64 use equal source leaf counts, so
+no counts cross components. Batches of up to 128 use equal source leaf counts, so
 one popcount and one target weight suffice per arrival. Counts accumulate
 as u64, then convert to JS numbers (exact through Number.MAX_SAFE_INTEGER).
 

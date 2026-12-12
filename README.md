@@ -125,7 +125,8 @@ Single-source traversal switches between top-down push and bottom-up pull when
 the frontier becomes broad. Visitation stamps avoid clearing an `n`-element
 distance array for histogram-only calls; sparse levels do not build bitmaps.
 
-Merged histograms share adjacency visits across 64 exact source traversals and
+Merged histograms share adjacency visits across 64 exact source traversals
+(128 after pendant reduction) and
 parallelize independent batches with Rayon. Verified undirected graphs can also
 collapse equal neighbor sets into weighted vertices while preserving all ordered
 pair counts. Small graphs and graphs with maximum outgoing degree at most two
